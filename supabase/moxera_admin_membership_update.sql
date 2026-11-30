@@ -46,6 +46,7 @@ begin
  if coalesce(v_balance,0)<p_amount then raise exception 'Insufficient Balance.'; end if;
  if coalesce(trim(p_method),'')='' or coalesce(trim(p_account),'')='' then raise exception 'Weka njia na namba ya kupokea pesa.'; end if;
  v_fee := round(p_amount*0.05,2);
+ perform pg_catalog.set_config('moxera.withdrawal','on',true);
  update public.moxera_users set balance=balance-p_amount,updated_at=now() where id=v_user;
  insert into public.moxera_withdrawals(user_id,amount,fee,net_amount,method,account)
  values(v_user,p_amount,v_fee,p_amount-v_fee,trim(p_method),trim(p_account)) returning id into v_id;
