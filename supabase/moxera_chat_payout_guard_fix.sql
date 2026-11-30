@@ -20,6 +20,7 @@ begin
        or (
          new.balance is distinct from old.balance
          and pg_catalog.current_setting('moxera.chat_payout', true) is distinct from 'on'
+         and pg_catalog.current_setting('moxera.withdrawal', true) is distinct from 'on'
        )
        or new.membership_level is distinct from old.membership_level
        or new.paid_at is distinct from old.paid_at

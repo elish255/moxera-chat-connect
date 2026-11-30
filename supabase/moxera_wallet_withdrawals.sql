@@ -34,6 +34,7 @@ begin
  if v_level <> 'vip' and p_amount < 50000 then raise exception 'Kiwango cha chini cha withdrawal ni TZS 50,000.'; end if;
  if v_balance is null or v_balance < p_amount then raise exception 'Insufficient Balance.'; end if;
  v_fee := round(p_amount*0.05,2);
+ perform pg_catalog.set_config('moxera.withdrawal','on',true);
  update public.moxera_users set balance=balance-p_amount,updated_at=now() where id=v_user;
  insert into public.moxera_withdrawals(user_id,amount,fee,net_amount,method,account)
  values(v_user,p_amount,v_fee,p_amount-v_fee,trim(p_method),trim(p_account)) returning id into v_id;
