@@ -1,0 +1,180 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { supabase } from "@/lib/supabase";
+
+const MIN_VIP_PRICE = 1000;
+const MAX_VIP_PRICE = 100_000_000;
+
+function formatTzs(amount: number) {
+  return `TZS ${amount.toLocaleString("en-US")}`;
+}
+
+export function AdminVipPriceSetting({ adminId }: { adminId: string }) {
+  const [currentPrice, setCurrentPrice] = useState<number | null>(null);
+  const [draft, setDraft] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadPrice() {
+      if (!supabase) {
+        if (active) {
+          setMessage("Muunganisho wa Moxera haupatikani.");
+          setLoading(false);
+        }
+        return;
+      }
+
+      const { data, error } = await supabase
+        .from("moxera_payment_prices")
+        .select("amount")
+        .eq("plan", "vip")
+        .maybeSingle();
+
+      if (!active) return;
+      if (error || !data) {
+        setMessage("Bei ya VIP haikupatikana. Jaribu kupakia ukurasa upya.");
+      } else {
+        const amount = Number(data.amount);
+        setCurrentPrice(amount);
+        setDraft(String(amount));
+        setMessage(null);
+      }
+      setLoading(false);
+    }
+
+    void loadPrice();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function savePrice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const amount = Number(draft);
+    if (
+      !Number.isSafeInteger(amount) ||
+      amount < MIN_VIP_PRICE ||
+      amount > MAX_VIP_PRICE
+    ) {
+      setMessage(
+        `Weka kiasi kizima kati ya TZS ${MIN_VIP_PRICE.toLocaleString()} na TZS ${MAX_VIP_PRICE.toLocaleString()}.`,
+      );
+      return;
+    }
+    if (!supabase) {
+      setMessage("Muunganisho wa Moxera haupatikani.");
+      return;
+    }
+
+    setSaving(true);
+    setMessage(null);
+    try {
+      const { data, error } = await supabase
+        .from("moxera_payment_prices")
+        .upsert(
+          {
+            plan: "vip",
+            amount,
+            updated_by: adminId,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "plan" },
+        )
+        .select("amount")
+        .single();
+
+      if (error) throw error;
+      const savedAmount = Number(data.amount);
+      setCurrentPrice(savedAmount);
+      setDraft(String(savedAmount));
+      setMessage(
+        `Bei ya VIP sasa ni ${formatTzs(savedAmount)} kwa watumiaji wote.`,
+      );
+      toast.success("Bei ya VIP ya Moxera imehifadhiwa.");
+    } catch {
+      setMessage(
+        "Bei haijahifadhiwa. Hakikisha umeingia kama admin wa Moxera.",
+      );
+      toast.error("Imeshindikana kuhifadhi bei ya VIP.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const changed =
+    currentPrice !== null && draft !== "" && Number(draft) !== currentPrice;
+
+  return (
+    <section
+      className="mt-4 rounded-2xl bg-card p-4 shadow-sm"
+      aria-labelledby="moxera-vip-price-title"
+    >
+      <div className="max-w-2xl">
+        <h2 id="moxera-vip-price-title" className="font-bold">
+          Bei ya VIP ya Moxera
+        </h2>
+        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+          Badilisha bei hapa; itasasishwa kwa watumiaji wote kwenye ukurasa wa
+          malipo na kiasi kitakachotumwa kwa SplashPay.
+        </p>
+        <p className="mt-3 text-sm">
+          Bei ya sasa:{" "}
+          <strong>
+            {loading
+              ? "Inapakia…"
+              : currentPrice === null
+                ? "Haipatikani"
+                : formatTzs(currentPrice)}
+          </strong>
+        </p>
+        <form
+          className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end"
+          onSubmit={savePrice}
+        >
+          <div className="flex-1">
+            <label
+              htmlFor="moxera-vip-price"
+              className="mb-1 block text-sm font-medium"
+            >
+              Kiasi kipya (TZS)
+            </label>
+            <Input
+              id="moxera-vip-price"
+              type="number"
+              min={MIN_VIP_PRICE}
+              max={MAX_VIP_PRICE}
+              step="1"
+              inputMode="numeric"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              disabled={loading || currentPrice === null || saving}
+              aria-describedby="moxera-vip-price-help"
+              required
+            />
+          </div>
+          <Button type="submit" disabled={loading || saving || !changed}>
+            {saving ? "Inahifadhi…" : "Hifadhi bei"}
+          </Button>
+        </form>
+        <p
+          id="moxera-vip-price-help"
+          className="mt-2 text-xs leading-relaxed text-muted-foreground"
+        >
+          Bei mpya itatumika kwa malipo mapya. Ombi la malipo lililotumwa tayari
+          litaendelea na kiasi chake cha awali.
+        </p>
+        {message && (
+          <p role="status" className="mt-3 text-sm text-muted-foreground">
+            {message}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
