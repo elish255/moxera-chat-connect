@@ -242,7 +242,7 @@ function ChatPage() {
     setMessages((m) => [...m, { from: "me", text, time: now() }]);
     setInput("");
 
-    if (!user) {
+    if (user?.status !== "active") {
       setTimeout(() => setLocked(true), 700);
       return;
     }

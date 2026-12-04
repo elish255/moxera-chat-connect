@@ -3,6 +3,7 @@
 1. Run `moxera_schema.sql` in Supabase SQL Editor if you have not already done so.
 2. Run `fix_username_login.sql` to enable login with username. This is additive and does not alter other application tables.
 3. Run `moxera_vip_price_settings.sql` and `moxera_vip_price_realtime.sql` to let Moxera admins update the global VIP amount and sync the price to users' payment pages and SplashPay. The settings are scoped to Moxera and do not depend on GoChati.
+4. Run `moxera_referrals_active_only.sql` so referrals count only invited users whose account is active, and chat payouts are credited only to active accounts. It recalculates existing `invited_count` values.
 
 ## Admin account deletion
 
