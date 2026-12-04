@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { usePaymentToasts } from "@/hooks/use-payment-toasts";
 import { MessageCircle, ShieldCheck, Wallet, Globe2, ArrowUpRight, Sparkles, BadgeCheck } from "lucide-react";
 import logo from "@/assets/moxera-logo.jpg";
-import { pickForeigners, type Foreigner, type MoxeraUser, ACTIVATION_FEE } from "@/lib/moxera";
+import { pickForeigners, type Foreigner, type MoxeraUser } from "@/lib/moxera";
+import { ActivationFeeAmount } from "@/components/activation-fee-amount";
 import { getCurrentMoxeraUser, subscribeAuth } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 
@@ -193,7 +194,7 @@ function Home() {
           <div>
           <p className="text-[10px] font-bold uppercase tracking-widest text-primary-foreground/80">Kuanza kulipwa</p>
           <p className="mt-2 font-display text-3xl">
-            Activation fee ya {ACTIVATION_FEE.toLocaleString()} TZS
+            Activation fee ya <ActivationFeeAmount /> TZS
           </p>
           <p className="mt-2 max-w-lg text-sm text-primary-foreground/85">
             Malipo haya ni ya mara moja, yanakufungulia akaunti ya kuchat na kulipwa.

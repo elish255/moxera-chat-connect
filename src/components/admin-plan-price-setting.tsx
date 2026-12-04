@@ -3,15 +3,32 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabase";
+import type { PricedPlan } from "@/lib/moxera-prices";
 
-const MIN_VIP_PRICE = 1000;
-const MAX_VIP_PRICE = 100_000_000;
+const MIN_PRICE = 1000;
+const MAX_PRICE = 100_000_000;
+
+const PLAN_COPY: Record<PricedPlan, { title: string; label: string; description: string }> = {
+  activation: {
+    title: "Activation fee ya Moxera",
+    label: "Activation fee",
+    description:
+      "Badilisha activation fee hapa; itasasishwa kwa watumiaji wote kwenye ukurasa wa malipo, ujumbe wa usajili wa SMS na kiasi kitakachotumwa kwa SplashPay.",
+  },
+  vip: {
+    title: "Bei ya VIP ya Moxera",
+    label: "Bei ya VIP",
+    description:
+      "Badilisha bei hapa; itasasishwa kwa watumiaji wote kwenye ukurasa wa malipo na kiasi kitakachotumwa kwa SplashPay.",
+  },
+};
 
 function formatTzs(amount: number) {
   return `TZS ${amount.toLocaleString("en-US")}`;
 }
 
-export function AdminVipPriceSetting({ adminId }: { adminId: string }) {
+export function AdminPlanPriceSetting({ adminId, plan }: { adminId: string; plan: PricedPlan }) {
+  const copy = PLAN_COPY[plan];
   const [currentPrice, setCurrentPrice] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(true);
@@ -33,12 +50,12 @@ export function AdminVipPriceSetting({ adminId }: { adminId: string }) {
       const { data, error } = await supabase
         .from("moxera_payment_prices")
         .select("amount")
-        .eq("plan", "vip")
+        .eq("plan", plan)
         .maybeSingle();
 
       if (!active) return;
       if (error || !data) {
-        setMessage("Bei ya VIP haikupatikana. Jaribu kupakia ukurasa upya.");
+        setMessage(`${copy.label} haikupatikana. Jaribu kupakia ukurasa upya.`);
       } else {
         const amount = Number(data.amount);
         setCurrentPrice(amount);
@@ -52,18 +69,14 @@ export function AdminVipPriceSetting({ adminId }: { adminId: string }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [plan, copy.label]);
 
   async function savePrice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const amount = Number(draft);
-    if (
-      !Number.isSafeInteger(amount) ||
-      amount < MIN_VIP_PRICE ||
-      amount > MAX_VIP_PRICE
-    ) {
+    if (!Number.isSafeInteger(amount) || amount < MIN_PRICE || amount > MAX_PRICE) {
       setMessage(
-        `Weka kiasi kizima kati ya TZS ${MIN_VIP_PRICE.toLocaleString()} na TZS ${MAX_VIP_PRICE.toLocaleString()}.`,
+        `Weka kiasi kizima kati ya TZS ${MIN_PRICE.toLocaleString()} na TZS ${MAX_PRICE.toLocaleString()}.`,
       );
       return;
     }
@@ -79,7 +92,7 @@ export function AdminVipPriceSetting({ adminId }: { adminId: string }) {
         .from("moxera_payment_prices")
         .upsert(
           {
-            plan: "vip",
+            plan,
             amount,
             updated_by: adminId,
             updated_at: new Date().toISOString(),
@@ -93,38 +106,30 @@ export function AdminVipPriceSetting({ adminId }: { adminId: string }) {
       const savedAmount = Number(data.amount);
       setCurrentPrice(savedAmount);
       setDraft(String(savedAmount));
-      setMessage(
-        `Bei ya VIP sasa ni ${formatTzs(savedAmount)} kwa watumiaji wote.`,
-      );
-      toast.success("Bei ya VIP ya Moxera imehifadhiwa.");
+      setMessage(`${copy.label} sasa ni ${formatTzs(savedAmount)} kwa watumiaji wote.`);
+      toast.success(`${copy.label} imehifadhiwa.`);
     } catch {
-      setMessage(
-        "Bei haijahifadhiwa. Hakikisha umeingia kama admin wa Moxera.",
-      );
-      toast.error("Imeshindikana kuhifadhi bei ya VIP.");
+      setMessage("Bei haijahifadhiwa. Hakikisha umeingia kama admin wa Moxera.");
+      toast.error(`Imeshindikana kuhifadhi ${copy.label}.`);
     } finally {
       setSaving(false);
     }
   }
 
-  const changed =
-    currentPrice !== null && draft !== "" && Number(draft) !== currentPrice;
+  const changed = currentPrice !== null && draft !== "" && Number(draft) !== currentPrice;
 
   return (
     <section
       className="mt-4 rounded-2xl bg-card p-4 shadow-sm"
-      aria-labelledby="moxera-vip-price-title"
+      aria-labelledby={`moxera-${plan}-price-title`}
     >
       <div className="max-w-2xl">
-        <h2 id="moxera-vip-price-title" className="font-bold">
-          Bei ya VIP ya Moxera
+        <h2 id={`moxera-${plan}-price-title`} className="font-bold">
+          {copy.title}
         </h2>
-        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-          Badilisha bei hapa; itasasishwa kwa watumiaji wote kwenye ukurasa wa
-          malipo na kiasi kitakachotumwa kwa SplashPay.
-        </p>
+        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{copy.description}</p>
         <p className="mt-3 text-sm">
-          Bei ya sasa:{" "}
+          {copy.label} ya sasa:{" "}
           <strong>
             {loading
               ? "Inapakia…"
@@ -138,23 +143,20 @@ export function AdminVipPriceSetting({ adminId }: { adminId: string }) {
           onSubmit={savePrice}
         >
           <div className="flex-1">
-            <label
-              htmlFor="moxera-vip-price"
-              className="mb-1 block text-sm font-medium"
-            >
+            <label htmlFor={`moxera-${plan}-price`} className="mb-1 block text-sm font-medium">
               Kiasi kipya (TZS)
             </label>
             <Input
-              id="moxera-vip-price"
+              id={`moxera-${plan}-price`}
               type="number"
-              min={MIN_VIP_PRICE}
-              max={MAX_VIP_PRICE}
+              min={MIN_PRICE}
+              max={MAX_PRICE}
               step="1"
               inputMode="numeric"
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               disabled={loading || currentPrice === null || saving}
-              aria-describedby="moxera-vip-price-help"
+              aria-describedby={`moxera-${plan}-price-help`}
               required
             />
           </div>
@@ -163,11 +165,11 @@ export function AdminVipPriceSetting({ adminId }: { adminId: string }) {
           </Button>
         </form>
         <p
-          id="moxera-vip-price-help"
+          id={`moxera-${plan}-price-help`}
           className="mt-2 text-xs leading-relaxed text-muted-foreground"
         >
-          Bei mpya itatumika kwa malipo mapya. Ombi la malipo lililotumwa tayari
-          litaendelea na kiasi chake cha awali.
+          Bei mpya itatumika kwa malipo mapya. Ombi la malipo lililotumwa tayari litaendelea na
+          kiasi chake cha awali.
         </p>
         {message && (
           <p role="status" className="mt-3 text-sm text-muted-foreground">

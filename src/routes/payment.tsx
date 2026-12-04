@@ -5,12 +5,12 @@ import { toast } from 'sonner';
 import { supabase } from '@/lib/supabase';
 import { getCurrentMoxeraUser } from '@/lib/auth';
 import { normalizeTanzaniaPhone } from '@/lib/phone';
+import { usePlanPrice } from '@/lib/moxera-prices';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
-const ACTIVATION_FEE = 15000;
-const PLAN_FEES: Record<string, number> = { activation: ACTIVATION_FEE, premium: 32000, vip: 35500 };
+const PREMIUM_FEE = 32000;
 
 export const Route = createFileRoute('/payment')({
   server: {
@@ -54,19 +54,19 @@ export const Route = createFileRoute('/payment')({
               return Response.json({ error: 'Weka namba sahihi ya Tanzania, kwa mfano 0787483953.' }, { status: 400 });
             }
             let amount: number;
-            if (plan === 'vip') {
-              const { data: vipPrice, error: vipPriceError } = await db
+            if (plan === 'premium') {
+              amount = PREMIUM_FEE;
+            } else {
+              const { data: priceRow, error: priceError } = await db
                 .from('moxera_payment_prices')
                 .select('amount')
-                .eq('plan', 'vip')
+                .eq('plan', plan)
                 .maybeSingle();
-              amount = Number(vipPrice?.amount);
-              if (vipPriceError || !Number.isSafeInteger(amount) || amount < 1000 || amount > 100_000_000) {
-                console.error('[Payment] Moxera VIP price unavailable', vipPriceError?.message);
-                return Response.json({ error: 'Bei ya VIP haijapatikana. Wasiliana na support.' }, { status: 500 });
+              amount = Number(priceRow?.amount);
+              if (priceError || !Number.isSafeInteger(amount) || amount < 1000 || amount > 100_000_000) {
+                console.error('[Payment] Moxera price unavailable', { plan, message: priceError?.message });
+                return Response.json({ error: 'Bei ya malipo haijapatikana. Wasiliana na support.' }, { status: 500 });
               }
-            } else {
-              amount = plan === 'premium' ? 32000 : 15000;
             }
             if (!Number.isSafeInteger(amount) || amount <= 0) return Response.json({ error: 'Kiasi cha malipo hakijasanidiwa vizuri.' }, { status: 500 });
             if (plan === 'activation') {
@@ -205,10 +205,10 @@ function Payment() {
   const [dialogType, setDialogType] = useState<'warning' | 'blocked' | null>(null);
   const [phone, setPhone] = useState('');
   const [plan, setPlan] = useState<'activation'|'premium'|'vip'>('activation');
-  const [vipFee, setVipFee] = useState(PLAN_FEES.vip);
-  const [vipPriceLoading, setVipPriceLoading] = useState(false);
-  const [vipPriceReady, setVipPriceReady] = useState(false);
-  const FEE = plan === 'vip' ? vipFee : PLAN_FEES[plan] ?? ACTIVATION_FEE;
+  const premiumSelected = plan === 'premium';
+  const { price: planPrice, loading: priceLoading, ready: priceReady } = usePlanPrice(plan === 'vip' ? 'vip' : 'activation');
+  const priceUnavailable = !premiumSelected && (priceLoading || !priceReady);
+  const FEE = premiumSelected ? PREMIUM_FEE : planPrice ?? 0;
 
   useEffect(() => {
     getCurrentMoxeraUser().then((u) => {
@@ -227,67 +227,6 @@ function Payment() {
       if (currentPlan === 'vip' && u.membershipLevel === 'vip') { setPaid(true); nav({ to: '/dashboard' }); return; }
     }).catch(() => undefined);
   }, [nav]);
-
-  useEffect(() => {
-    if (plan !== 'vip') return;
-    if (!supabase) {
-      setVipPriceReady(false);
-      return;
-    }
-
-    let active = true;
-    const client = supabase;
-    setVipPriceLoading(true);
-    setVipPriceReady(false);
-
-    async function loadVipPrice() {
-      try {
-        const { data, error } = await client
-          .from('moxera_payment_prices')
-          .select('amount')
-          .eq('plan', 'vip')
-          .maybeSingle();
-        const amount = Number(data?.amount);
-        if (error || !Number.isSafeInteger(amount) || amount < 1000 || amount > 100_000_000) {
-          throw new Error('Bei ya VIP haipatikani.');
-        }
-        if (active) {
-          setVipFee(amount);
-          setVipPriceReady(true);
-        }
-      } catch {
-        if (active) {
-          setVipPriceReady(false);
-          toast.error('Bei ya VIP haikupatikana. Jaribu tena baadaye.');
-        }
-      } finally {
-        if (active) setVipPriceLoading(false);
-      }
-    }
-
-    const channel = client
-      .channel('moxera-vip-price-live')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'moxera_payment_prices', filter: 'plan=eq.vip' },
-        (payload) => {
-          const amount = Number(payload.new?.amount);
-          if (!Number.isSafeInteger(amount) || amount < 1000 || amount > 100_000_000) {
-            setVipPriceReady(false);
-            return;
-          }
-          setVipFee(amount);
-          setVipPriceReady(true);
-        },
-      )
-      .subscribe();
-
-    void loadVipPrice();
-    return () => {
-      active = false;
-      void client.removeChannel(channel);
-    };
-  }, [plan]);
 
   useEffect(() => {
     const resetOnBackForwardRestore = (event: PageTransitionEvent) => {
@@ -325,8 +264,8 @@ function Payment() {
   }, [orderId, paid, failed, nav]);
 
   async function start() {
-    if (plan === 'vip' && (!vipPriceReady || vipPriceLoading)) {
-      toast.error('Subiri bei ya sasa ya VIP ipakiwe kwanza.');
+    if (priceUnavailable) {
+      toast.error('Subiri bei ya sasa ipakiwe kwanza.');
       return;
     }
     setBusy(true);
@@ -334,10 +273,6 @@ function Payment() {
       const normalizedPhone = normalizeTanzaniaPhone(phone);
       setPhone(normalizedPhone);
       const result = await paymentRequest({ action: 'create', phone: normalizedPhone, plan });
-      if (plan === 'vip' && Number.isSafeInteger(Number(result.amount))) {
-        setVipFee(Number(result.amount));
-        setVipPriceReady(true);
-      }
       setOrderId(result.orderId);
       setStatus(result.paymentStatus || 'PENDING');
       toast.success('Ombi la malipo limetumwa kwenye simu yako.');
@@ -356,8 +291,8 @@ function Payment() {
       <p className="mt-2 text-sm text-muted-foreground">{plan === 'premium' ? 'Lipa ada ya Premium.' : plan === 'vip' ? 'Lipa ada ya VIP.' : 'Lipa ada ya kuanzisha account yako.'}</p>
       <div className="my-6 rounded-2xl bg-secondary p-5">
         <p className="text-xs text-muted-foreground">{plan === 'vip' ? 'VIP Amount' : plan === 'premium' ? 'Premium Amount' : 'Activation Fee'}</p>
-        <p className="mt-1 text-3xl font-extrabold">{plan === 'vip' && vipPriceLoading ? 'Inapakia…' : plan === 'vip' && !vipPriceReady ? 'Haipatikani' : `${FEE.toLocaleString()} TZS`}</p>
-        {plan === 'vip' && !vipPriceLoading && !vipPriceReady && <p role="status" className="mt-2 text-sm text-destructive">Bei ya sasa ya VIP haijapatikana. Jaribu kupakia ukurasa upya.</p>}
+        <p className="mt-1 text-3xl font-extrabold">{!premiumSelected && priceLoading ? 'Inapakia…' : !premiumSelected && !priceReady ? 'Haipatikani' : `${FEE.toLocaleString()} TZS`}</p>
+        {!premiumSelected && !priceLoading && !priceReady && <p role="status" className="mt-2 text-sm text-destructive">Bei ya sasa haijapatikana. Jaribu kupakia ukurasa upya.</p>}
       </div>
       {!orderId && !paid && !failed && <>
         <div className="text-left">
@@ -375,7 +310,7 @@ function Payment() {
             disabled={busy}
           />
         </div>
-        <Button disabled={busy || !phone.trim() || (plan === 'vip' && (!vipPriceReady || vipPriceLoading))} onClick={start} className="mt-4 h-12 w-full font-bold">{busy ? 'Inaandaa malipo…' : vipPriceLoading && plan === 'vip' ? 'Inapakia bei…' : 'LIPA SASA'}</Button>
+        <Button disabled={busy || !phone.trim() || priceUnavailable} onClick={start} className="mt-4 h-12 w-full font-bold">{busy ? 'Inaandaa malipo…' : priceLoading && !premiumSelected ? 'Inapakia bei…' : 'LIPA SASA'}</Button>
       </>}
       {orderId && !paid && !failed && <div className="rounded-2xl bg-secondary p-5"><Loader2 className="mx-auto h-7 w-7 animate-spin text-primary"/><p className="mt-2 font-bold">Subiri uthibitisho wa malipo…</p><p className="mt-1 text-xs text-muted-foreground">Status: {status}. Mfumo unaangalia malipo moja kwa moja.</p></div>}
       {paid && <div className="rounded-2xl bg-secondary p-5"><CheckCircle2 className="mx-auto h-8 w-8 text-primary"/><p className="mt-2 font-bold">Malipo yamefanikiwa</p><p className="mt-1 text-sm text-muted-foreground">Malipo yamethibitishwa na akaunti yako imewezeshwa. Unaweza kuendelea kuchat na kupata malipo.</p><Button onClick={() => nav({ to: '/dashboard' })} variant="outline" className="mt-4">Nenda Dashboard</Button></div>}

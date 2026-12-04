@@ -1,4 +1,21 @@
 import { createServerFn } from "@tanstack/react-start";
+import { createClient } from "@supabase/supabase-js";
+
+async function readActivationFee(): Promise<number | null> {
+  const supabaseUrl = process.env['SUPABASE_URL'] ?? process.env['VITE_SUPABASE_URL'];
+  const serviceKey = process.env['SUPABASE_SERVICE_ROLE_KEY'];
+  if (!supabaseUrl || !serviceKey) return null;
+
+  const db = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const { data, error } = await db
+    .from("moxera_payment_prices")
+    .select("amount")
+    .eq("plan", "activation")
+    .maybeSingle();
+  const amount = Number(data?.amount);
+  if (error || !Number.isSafeInteger(amount) || amount < 1000) return null;
+  return amount;
+}
 
 /** Sends the post-registration SMS from the server; API credentials never reach the browser. */
 export const sendMoxeraRegistrationSms = createServerFn({ method: "POST" })
@@ -18,11 +35,13 @@ export const sendMoxeraRegistrationSms = createServerFn({ method: "POST" })
     return { phone: normalized, username };
   })
   .handler(async ({ data }) => {
-    const apiKey = process.env.DARSMS_API_KEY;
-    const senderId = process.env.DARSMS_SENDER_ID || "AJIRA PLUS";
+    const apiKey = process.env['DARSMS_API_KEY'];
+    const senderId = process.env['DARSMS_SENDER_ID'] || "AJIRA PLUS";
     if (!apiKey) throw new Error("DARSMS_API_KEY haijawekwa kwenye Vercel.");
 
-    const message = `Hongera! ${data.username}, usajili wako wa MOXERA AGENCIES umekamilika. Wezesha/Lipia akaunti kwa Tsh 15000 uanze kulipwa hadi 100,000 Tzs kwa siku kwa kuwafundisha wazungu Kiswahili. Gusa link https://www.moxeras.site/login kwa msaada zaidi tuma neno "Msaada Moxera" 0743871339.`;
+    const fee = await readActivationFee();
+    const feeText = fee === null ? "activation fee" : `Tsh ${fee.toLocaleString("en-US")}`;
+    const message = `Hongera! ${data.username}, usajili wako wa MOXERA AGENCIES umekamilika. Wezesha/Lipia akaunti kwa ${feeText} uanze kulipwa hadi 100,000 Tzs kwa siku kwa kuwafundisha wazungu Kiswahili. Gusa link https://www.moxeras.site/login kwa msaada zaidi tuma neno "Msaada Moxera" 0743871339.`;
     const response = await fetch("https://dev.darsms.co.tz/api/v1/integrations/sms/send", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-API-Key": apiKey },

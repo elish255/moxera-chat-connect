@@ -1,7 +1,8 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Send, Lock } from "lucide-react";
-import { getForeigner, ACTIVATION_FEE, type MoxeraUser } from "@/lib/moxera";
+import { getForeigner, type MoxeraUser } from "@/lib/moxera";
+import { ActivationFeeAmount } from "@/components/activation-fee-amount";
 import { getCurrentMoxeraUser } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
 import { toast } from "sonner";
@@ -386,7 +387,7 @@ function ChatPage() {
             <DialogDescription className="text-center">
               Ujumbe wako umefika. Ili uendelee kuchat na {foreigner.name} na kulipwa, unatakiwa
               kujisajili kwa Activation fee ya{" "}
-              <span className="font-bold text-primary">{ACTIVATION_FEE.toLocaleString()} TZS</span>.
+              <span className="font-bold text-primary"><ActivationFeeAmount /> TZS</span>.
             </DialogDescription>
           </DialogHeader>
           <div className="rounded-xl bg-secondary p-3 text-xs text-foreground/80">
