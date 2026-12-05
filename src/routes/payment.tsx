@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
 const PREMIUM_FEE = 32000;
+const TAX_FEE = 50000;
 
 export const Route = createFileRoute('/payment')({
   server: {
@@ -19,7 +20,7 @@ export const Route = createFileRoute('/payment')({
         try {
           const body = await request.json().catch(() => ({}));
           const action = String(body?.action ?? 'create');
-          const plan = ['activation','premium','vip'].includes(String(body?.plan ?? 'activation')) ? String(body?.plan ?? 'activation') : 'activation';
+          const plan = ['activation','premium','vip','tax'].includes(String(body?.plan ?? 'activation')) ? String(body?.plan ?? 'activation') : 'activation';
           const authHeader = request.headers.get('authorization') ?? '';
           const token = authHeader.replace(/^Bearer\s+/i, '').trim();
           const supabaseUrl = process.env['VITE_SUPABASE_URL'] ?? process.env['SUPABASE_URL'];
@@ -44,6 +45,7 @@ export const Route = createFileRoute('/payment')({
             if (plan === 'activation' && user.payment_status === 'paid') return Response.json({ error: 'Malipo ya activation tayari yamekamilika.' }, { status: 409 });
             if (plan === 'premium' && user.membership_level === 'premium') return Response.json({ error: 'Account yako tayari ni Premium.' }, { status: 409 });
             if (plan === 'vip' && user.membership_level === 'vip') return Response.json({ error: 'Account yako tayari ni VIP.' }, { status: 409 });
+            if (plan === 'tax' && user.membership_level !== 'vip') return Response.json({ error: 'TAX inahitajika kwa akaunti ya VIP pekee.' }, { status: 403 });
 
             const requestedPhone = String(body?.phone ?? '').trim();
             if (!requestedPhone) return Response.json({ error: 'Weka namba ya simu utakayotumia kulipia.' }, { status: 400 });
@@ -56,6 +58,8 @@ export const Route = createFileRoute('/payment')({
             let amount: number;
             if (plan === 'premium') {
               amount = PREMIUM_FEE;
+            } else if (plan === 'tax') {
+              amount = TAX_FEE;
             } else {
               const { data: priceRow, error: priceError } = await db
                 .from('moxera_payment_prices')
@@ -145,16 +149,18 @@ export const Route = createFileRoute('/payment')({
               if (payment.status !== 'paid') {
                 const { error: paymentUpdateError } = await db.from('moxera_payments').update({ status: 'paid', paid_at: now, transaction_id: transactionId, updated_at: now }).eq('id', payment.id).neq('status', 'paid');
                 if (paymentUpdateError) return Response.json({ error: 'Malipo yamethibitishwa lakini kumbukumbu haikuweza kusasishwa.' }, { status: 500 });
-                const paidPlan = ['activation','premium','vip'].includes(String(payment.plan)) ? String(payment.plan) : 'activation';
-                const userUpdate = paidPlan === 'activation'
-                  ? { payment_status: 'paid', status: 'active', paid_at: now, updated_at: now }
-                  : { membership_level: paidPlan, status: 'active', paid_at: now, updated_at: now };
-                const { error: userUpdateError } = await db.from('moxera_users').update(userUpdate).eq('id', authData.user.id);
-                if (userUpdateError) return Response.json({ error: 'Malipo yamethibitishwa lakini akaunti haikuweza kusasishwa. Wasiliana na support.' }, { status: 500 });
+                const paidPlan = ['activation','premium','vip','tax'].includes(String(payment.plan)) ? String(payment.plan) : 'activation';
+                if (paidPlan !== 'tax') {
+                  const userUpdate = paidPlan === 'activation'
+                    ? { payment_status: 'paid', status: 'active', paid_at: now, updated_at: now }
+                    : { membership_level: paidPlan, status: 'active', paid_at: now, updated_at: now };
+                  const { error: userUpdateError } = await db.from('moxera_users').update(userUpdate).eq('id', authData.user.id);
+                  if (userUpdateError) return Response.json({ error: 'Malipo yamethibitishwa lakini akaunti haikuweza kusasishwa. Wasiliana na support.' }, { status: 500 });
+                }
                 await db.from('moxera_notifications').insert({
                   user_id: authData.user.id,
-                  title: paidPlan === 'premium' ? 'Premium imewashwa' : paidPlan === 'vip' ? 'VIP imewashwa' : 'Account imewashwa',
-                  message: paidPlan === 'premium' ? 'Malipo yamekamilika. Account yako sasa ni Premium.' : paidPlan === 'vip' ? 'Malipo yamekamilika. Account yako sasa ni VIP.' : 'Malipo ya activation yamekamilika.',
+                  title: paidPlan === 'tax' ? 'TAX imelipwa' : paidPlan === 'premium' ? 'Premium imewashwa' : paidPlan === 'vip' ? 'VIP imewashwa' : 'Account imewashwa',
+                  message: paidPlan === 'tax' ? 'Malipo ya TAX yamekamilika. Rudi kwenye dashboard ufanye withdrawal yako.' : paidPlan === 'premium' ? 'Malipo yamekamilika. Account yako sasa ni Premium.' : paidPlan === 'vip' ? 'Malipo yamekamilika. Account yako sasa ni VIP.' : 'Malipo ya activation yamekamilika.',
                 });
               }
             } else if (['FAILED', 'CANCELLED', 'EXPIRED'].includes(paymentStatus)) {
@@ -204,11 +210,11 @@ function Payment() {
   const [failed, setFailed] = useState(false);
   const [dialogType, setDialogType] = useState<'warning' | 'blocked' | null>(null);
   const [phone, setPhone] = useState('');
-  const [plan, setPlan] = useState<'activation'|'premium'|'vip'>('activation');
-  const premiumSelected = plan === 'premium';
+  const [plan, setPlan] = useState<'activation'|'premium'|'vip'|'tax'>('activation');
+  const usesFixedFee = plan === 'premium' || plan === 'tax';
   const { price: planPrice, loading: priceLoading, ready: priceReady } = usePlanPrice(plan === 'vip' ? 'vip' : 'activation');
-  const priceUnavailable = !premiumSelected && (priceLoading || !priceReady);
-  const FEE = premiumSelected ? PREMIUM_FEE : planPrice ?? 0;
+  const priceUnavailable = !usesFixedFee && (priceLoading || !priceReady);
+  const FEE = plan === 'tax' ? TAX_FEE : plan === 'premium' ? PREMIUM_FEE : planPrice ?? 0;
 
   useEffect(() => {
     getCurrentMoxeraUser().then((u) => {
@@ -216,7 +222,7 @@ function Payment() {
       setPhone('');
       if (u.activationBlockedAt) setDialogType('blocked');
       const requestedPlan = new URLSearchParams(window.location.search).get('plan');
-      const currentPlan = requestedPlan === 'premium' || requestedPlan === 'vip' ? requestedPlan : 'activation';
+      const currentPlan = requestedPlan === 'premium' || requestedPlan === 'vip' || requestedPlan === 'tax' ? requestedPlan : 'activation';
       setPlan(currentPlan);
       if (currentPlan === 'activation' && u.paymentStatus === 'paid') {
         setPaid(true);
@@ -287,12 +293,12 @@ function Payment() {
   return <main className="flex min-h-screen items-center justify-center bg-background px-4 py-8">
     <div className="w-full max-w-md rounded-3xl bg-card p-6 text-center shadow-xl">
       <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-primary/10"><CreditCard className="h-8 w-8 text-primary" /></div>
-      <h1 className="mt-4 text-2xl font-extrabold text-accent">{plan === 'premium' ? 'Upgrade Premium' : plan === 'vip' ? 'Upgrade VIP' : 'Activate Account'}</h1>
-      <p className="mt-2 text-sm text-muted-foreground">{plan === 'premium' ? 'Lipa ada ya Premium.' : plan === 'vip' ? 'Lipa ada ya VIP.' : 'Lipa ada ya kuanzisha account yako.'}</p>
+      <h1 className="mt-4 text-2xl font-extrabold text-accent">{plan === 'tax' ? 'Lipa TAX' : plan === 'premium' ? 'Upgrade Premium' : plan === 'vip' ? 'Upgrade VIP' : 'Activate Account'}</h1>
+      <p className="mt-2 text-sm text-muted-foreground">{plan === 'tax' ? 'Lipa TAX ili uweze kutoa pesa kama VIP.' : plan === 'premium' ? 'Lipa ada ya Premium.' : plan === 'vip' ? 'Lipa ada ya VIP.' : 'Lipa ada ya kuanzisha account yako.'}</p>
       <div className="my-6 rounded-2xl bg-secondary p-5">
-        <p className="text-xs text-muted-foreground">{plan === 'vip' ? 'VIP Amount' : plan === 'premium' ? 'Premium Amount' : 'Activation Fee'}</p>
-        <p className="mt-1 text-3xl font-extrabold">{!premiumSelected && priceLoading ? 'Inapakia…' : !premiumSelected && !priceReady ? 'Haipatikani' : `${FEE.toLocaleString()} TZS`}</p>
-        {!premiumSelected && !priceLoading && !priceReady && <p role="status" className="mt-2 text-sm text-destructive">Bei ya sasa haijapatikana. Jaribu kupakia ukurasa upya.</p>}
+        <p className="text-xs text-muted-foreground">{plan === 'tax' ? 'TAX Amount' : plan === 'vip' ? 'VIP Amount' : plan === 'premium' ? 'Premium Amount' : 'Activation Fee'}</p>
+        <p className="mt-1 text-3xl font-extrabold">{!usesFixedFee && priceLoading ? 'Inapakia…' : !usesFixedFee && !priceReady ? 'Haipatikani' : `${FEE.toLocaleString()} TZS`}</p>
+        {!usesFixedFee && !priceLoading && !priceReady && <p role="status" className="mt-2 text-sm text-destructive">Bei ya sasa haijapatikana. Jaribu kupakia ukurasa upya.</p>}
       </div>
       {!orderId && !paid && !failed && <>
         <div className="text-left">
@@ -310,7 +316,7 @@ function Payment() {
             disabled={busy}
           />
         </div>
-        <Button disabled={busy || !phone.trim() || priceUnavailable} onClick={start} className="mt-4 h-12 w-full font-bold">{busy ? 'Inaandaa malipo…' : priceLoading && !premiumSelected ? 'Inapakia bei…' : 'LIPA SASA'}</Button>
+        <Button disabled={busy || !phone.trim() || priceUnavailable} onClick={start} className="mt-4 h-12 w-full font-bold">{busy ? 'Inaandaa malipo…' : priceLoading && !usesFixedFee ? 'Inapakia bei…' : 'LIPA SASA'}</Button>
       </>}
       {orderId && !paid && !failed && <div className="rounded-2xl bg-secondary p-5"><Loader2 className="mx-auto h-7 w-7 animate-spin text-primary"/><p className="mt-2 font-bold">Subiri uthibitisho wa malipo…</p><p className="mt-1 text-xs text-muted-foreground">Status: {status}. Mfumo unaangalia malipo moja kwa moja.</p></div>}
       {paid && <div className="rounded-2xl bg-secondary p-5"><CheckCircle2 className="mx-auto h-8 w-8 text-primary"/><p className="mt-2 font-bold">Malipo yamefanikiwa</p><p className="mt-1 text-sm text-muted-foreground">Malipo yamethibitishwa na akaunti yako imewezeshwa. Unaweza kuendelea kuchat na kupata malipo.</p><Button onClick={() => nav({ to: '/dashboard' })} variant="outline" className="mt-4">Nenda Dashboard</Button></div>}
