@@ -7,7 +7,7 @@ create table if not exists public.moxera_earnings (
 );
 create table if not exists public.moxera_withdrawals (
  id uuid primary key default gen_random_uuid(), user_id uuid not null references public.moxera_users(id) on delete cascade,
- amount numeric(14,2) not null check(amount >= 50000), fee numeric(14,2) not null,
+ amount numeric(14,2) not null check(amount > 0), fee numeric(14,2) not null,
  net_amount numeric(14,2) not null, method text not null, account text not null,
  status text not null default 'pending' check(status in ('pending','approved','paid','rejected')),
  admin_note text, created_at timestamptz not null default now(), reviewed_at timestamptz, paid_at timestamptz
@@ -30,7 +30,6 @@ begin
  
  if coalesce(trim(p_method),'')='' or coalesce(trim(p_account),'')='' then raise exception 'Weka njia na namba ya kupokea pesa.'; end if;
  select balance, lower(coalesce(membership_level,'normal')) into v_balance, v_level from public.moxera_users where id=v_user for update;
- if v_level = 'vip' and p_amount < 500000 then raise exception 'Kiwango cha chini cha withdrawal kwa VIP ni TZS 500,000.'; end if;
  if v_level <> 'vip' and p_amount < 50000 then raise exception 'Kiwango cha chini cha withdrawal ni TZS 50,000.'; end if;
  if v_balance is null or v_balance < p_amount then raise exception 'Insufficient Balance.'; end if;
  v_fee := round(p_amount*0.05,2);
