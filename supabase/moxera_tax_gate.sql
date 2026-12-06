@@ -30,8 +30,8 @@ BEGIN
     WHERE id = v_user
     FOR UPDATE;
 
-  IF v_level <> 'vip' AND p_amount < 50000 THEN
-    RAISE EXCEPTION 'Kiwango cha chini cha withdrawal ni TZS 50,000.';
+  IF p_amount IS NULL OR p_amount <= 0 THEN
+    RAISE EXCEPTION 'Weka kiasi sahihi cha kutoa.';
   END IF;
 
   IF v_level = 'vip' THEN
@@ -48,7 +48,7 @@ BEGIN
   END IF;
 
   IF v_balance IS NULL OR v_balance < p_amount THEN
-    RAISE EXCEPTION 'Insufficient Balance.';
+    RAISE EXCEPTION 'Salio lako halitoshi kwa kiasi ulichoingiza.';
   END IF;
 
   v_fee := round(p_amount * 0.05, 2);
