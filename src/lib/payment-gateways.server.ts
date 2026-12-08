@@ -14,17 +14,17 @@ const DALIPAY_STATUS_MAP: Record<string, string> = {
 };
 
 const DALIPAY_OPERATOR_BY_PREFIX: Record<string, string> = {
-  '074': 'VODACOM',
-  '075': 'VODACOM',
-  '076': 'VODACOM',
-  '065': 'TIGO',
-  '067': 'TIGO',
-  '071': 'TIGO',
-  '068': 'AIRTEL',
-  '069': 'AIRTEL',
-  '078': 'AIRTEL',
-  '061': 'HALOTEL',
-  '062': 'HALOTEL',
+  '074': 'Mpesa',
+  '075': 'Mpesa',
+  '076': 'Mpesa',
+  '065': 'Tigo',
+  '067': 'Tigo',
+  '071': 'Tigo',
+  '068': 'Airtel',
+  '069': 'Airtel',
+  '078': 'Airtel',
+  '061': 'Halopesa',
+  '062': 'Halopesa',
 };
 
 function dalipayAuthHeaders(): Record<string, string> | null {
