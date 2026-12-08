@@ -36,6 +36,7 @@ export const Route = createFileRoute('/payment')({
           const { data: authData, error: authError } = await authClient.auth.getUser(token);
           if (authError || !authData.user) return Response.json({ error: 'Unauthenticated.' }, { status: 401 });
           const db = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+          const gateways = await import('@/lib/payment-gateways.server');
 
           if (action === 'create') {
             const { data: user, error: userError } = await db.from('moxera_users').select('id,full_name,email,phone,status,payment_status,membership_level,activation_blocked_at').eq('id', authData.user.id).maybeSingle();
@@ -83,8 +84,17 @@ export const Route = createFileRoute('/payment')({
               if (attempt?.is_blocked) return Response.json({ error: 'Account yako imezuiwa. Mtafute mtoa huduma kwa msaada.', code: 'ACTIVATION_BLOCKED' }, { status: 403 });
               if (Number(attempt?.attempt_count) >= 3) return Response.json({ error: 'Umepush zaidi ya Mara Mbili bila Kulipia, Account Yako itasimamishwa Ikiwa utagusa Lipa sasa na Hutakamilisha Malipo', code: 'ACTIVATION_WARNING' }, { status: 429 });
             }
-            // SplashPay merchant references must begin with INV- and remain unique.
+            const { data: providerRow } = await db.from('moxera_payment_settings').select('provider').eq('key', 'active').maybeSingle();
+            // Merchant references must begin with INV- and remain unique.
             const reference = `INV-${Date.now()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+            if (providerRow?.provider === 'dalipay') {
+              const collection = await gateways.createDalipayCollection({ phone, amount, externalId: reference });
+              if (!collection.ok) return Response.json({ error: collection.message }, { status: 502 });
+              const { error: dalipayInsertError } = await db.from('moxera_payments').insert({ user_id: user.id, amount, currency: 'TZS', provider: 'dalipay', plan, reference, external_order_id: collection.uuid, status: 'pending' });
+              if (dalipayInsertError) return Response.json({ error: 'Malipo yameanzishwa lakini kumbukumbu haikuhifadhiwa.' }, { status: 500 });
+              if (plan === 'activation') await db.from('moxera_users').update({ payment_status: 'pending', phone, updated_at: new Date().toISOString() }).eq('id', user.id);
+              return Response.json({ ok: true, orderId: collection.uuid, reference, amount, paymentStatus: 'PENDING' });
+            }
             const idempotencyKey = `moxera-${reference}`;
             const upstream = await fetch('https://api.splashpay.co.tz/api/v1/payments/mobile-money', {
               method: 'POST',
@@ -125,24 +135,11 @@ export const Route = createFileRoute('/payment')({
             const { data: payment } = await db.from('moxera_payments').select('*').eq('external_order_id', orderId).eq('user_id', authData.user.id).maybeSingle();
             if (!payment) return Response.json({ error: 'Payment not found.' }, { status: 404 });
 
-            const upstream = await fetch('https://api.splashpay.co.tz/api/v1/payments/check-status', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-                'X-API-KEY': splashPayApiKey,
-                'X-API-SECRET': splashPayApiSecret,
-              },
-              body: JSON.stringify({ reference: orderId }),
-            });
-            const payload = await upstream.json().catch(() => ({}));
-            if (!upstream.ok || payload?.status !== 'success' || !payload?.data) {
-              console.error('[SplashPay] status check failed', { httpStatus: upstream.status, code: payload?.code, message: payload?.message });
-              return Response.json({ error: payload?.message || 'Status ya malipo haikupatikana.' }, { status: 502 });
-            }
-
-            const paymentStatus = String(payload?.data?.status ?? 'pending').toUpperCase();
-            const transactionId = payload?.data?.provider_reference ? String(payload.data.provider_reference) : null;
+            const outcome = payment.provider === 'dalipay'
+              ? await gateways.getDalipayStatus(orderId)
+              : await gateways.getSplashPayStatus(orderId, splashPayApiKey, splashPayApiSecret);
+            if (!outcome.ok) return Response.json({ error: outcome.message }, { status: 502 });
+            const { paymentStatus, transactionId } = outcome;
             const now = new Date().toISOString();
             if (paymentStatus === 'SUCCESS') {
               // Idempotent activation: only run account changes once per payment.
