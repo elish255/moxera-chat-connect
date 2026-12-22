@@ -23,7 +23,59 @@ function Admin(){
  async function login(e:React.FormEvent){e.preventDefault();setBusy(true);try{if(!db)throw new Error("Supabase haijawekwa.");const {error}=await db.auth.signInWithPassword({email,password});if(error)throw error;await check();}catch(e:any){toast.error(e?.message||"Admin login imeshindikana.");}finally{setBusy(false)}}
  async function load(){if(!db)return;const {data:authBans}=await db.rpc("moxera_admin_auth_banned_ids");setAuthBannedIds(new Set((authBans??[]) as string[]));const [{data,error},{data:wd,error:we},{data:nd,error:ne},{count:unreadCount,error:unreadError}]=await Promise.all([db.from("moxera_users").select("*").order("created_at",{ascending:false}),db.from("moxera_withdrawals").select("*,moxera_users(username,phone)").order("created_at",{ascending:false}),db.from("moxera_notifications").select("id,user_id,title,message,is_broadcast,read_at,created_at").order("created_at",{ascending:false}).limit(50),db.from("moxera_notifications").select("id",{count:"exact",head:true}).is("read_at",null)]);if(error)toast.error(error.message);else setUsers((data||[]) as User[]);if(we)toast.error(we.message);else setWithdrawals((wd||[]) as Withdrawal[]);if(ne)toast.error(ne.message);else setAdminNotifications((nd||[]) as AdminNotification[]);if(unreadError)toast.warning(unreadError.message);else setTotalUnreadNotifications(unreadCount||0)}
  useEffect(()=>{void check()},[]);useEffect(()=>{if(session)void load()},[session]);
- async function updateUser(id:string,patch:Record<string,any>,success:string){if(!db)return;const {error}=await db.from("moxera_users").update(patch).eq("id",id);if(error){toast.error(error.message);return}if(patch["status"]==="banned"||patch["status"]==="active"){const {error:authError}=await db.rpc("moxera_admin_set_auth_ban",{p_user_id:id,p_banned:patch["status"]==="banned"});if(authError){toast.error(authError.message);await load();return}}const {data:u}=await db.from("moxera_users").select("membership_level,status").eq("id",id).maybeSingle();await db.from("moxera_notifications").insert({user_id:id,title:"Account update",message:`${success} Membership: ${(u as any)?.membership_level||"normal"}; status: ${(u as any)?.status||"unknown"}.`});toast.success(success);await load()}
+ async function updateUser(
+  id: string,
+  patch: Record<string, any>,
+  success: string,
+) {
+  if (!db) return;
+
+  const status = patch["status"];
+  if (status === "banned" || status === "active") {
+    const { error } = await db.rpc("moxera_admin_set_auth_ban", {
+      p_user_id: id,
+      p_banned: status === "banned",
+    });
+    if (error) {
+      toast.error(error.message);
+      await load();
+      return;
+    }
+
+    const otherPatch = { ...patch };
+    delete otherPatch["status"];
+    if (Object.keys(otherPatch).length) {
+      const { error: profileError } = await db
+        .from("moxera_users")
+        .update(otherPatch)
+        .eq("id", id);
+      if (profileError) {
+        toast.error(profileError.message);
+        await load();
+        return;
+      }
+    }
+  } else {
+    const { error } = await db.from("moxera_users").update(patch).eq("id", id);
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+  }
+
+  const { data: userRecord } = await db
+    .from("moxera_users")
+    .select("membership_level,status")
+    .eq("id", id)
+    .maybeSingle();
+  await db.from("moxera_notifications").insert({
+    user_id: id,
+    title: "Account update",
+    message: `${success} Membership: ${userRecord?.membership_level || "normal"}; status: ${userRecord?.status || "unknown"}.`,
+  });
+  toast.success(success);
+  await load();
+ }
  async function changeLevel(u:User,level:"normal"|"premium"|"vip"){await updateUser(u.id,{membership_level:level},`Account imewekwa ${level.toUpperCase()}.`)}
 function confirmBan(u:User){if(!window.confirm(`Ban account ya ${u.username}? Mtumiaji hataweza kuingia.`))return;void updateUser(u.id,{status:"banned"},"User banned.")}
 async function markTaxPaid(u:User){if(!db)return;if(!window.confirm("Weka TAX kama imelipwa kwa account hii?"))return;const {error}=await db.rpc("moxera_admin_mark_tax_paid",{p_user_id:u.id});if(error){toast.error(error.message);return}toast.success("TAX imewekwa kama imelipwa.");await load()}
