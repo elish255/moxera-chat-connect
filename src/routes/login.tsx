@@ -15,6 +15,7 @@ function Login() {
   const [busy, setBusy] = useState(false);
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (busy) return;
     setBusy(true);
     try {
       const u = await loginMoxeraUser(identifier, password);
@@ -25,7 +26,6 @@ function Login() {
         return;
       }
       const accountStatus = String(u.status ?? "").toLowerCase();
-      const paymentStatus = String(u.paymentStatus ?? "").toLowerCase();
       if (accountStatus === "banned") {
         toast.error("Account yako imefungiwa.");
         return;
@@ -55,18 +55,23 @@ function Login() {
         </p>
         <form onSubmit={submit} className="mt-6 space-y-4">
           <div>
-            <Label>Username or Email</Label>
+            <Label htmlFor="login-identifier">Username or Email</Label>
             <Input
               className="mt-1 h-11"
+              id="login-identifier"
+              autoComplete="username"
+              autoCapitalize="none"
               required
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
             />
           </div>
           <div>
-            <Label>Password</Label>
+            <Label htmlFor="login-password">Password</Label>
             <Input
               className="mt-1 h-11"
+              id="login-password"
+              autoComplete="current-password"
               type="password"
               required
               value={password}
