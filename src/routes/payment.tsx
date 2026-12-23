@@ -23,8 +23,8 @@ export const Route = createFileRoute('/payment')({
           const plan = ['activation','premium','vip','tax'].includes(String(body?.plan ?? 'activation')) ? String(body?.plan ?? 'activation') : 'activation';
           const authHeader = request.headers.get('authorization') ?? '';
           const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-          const supabaseUrl = process.env['VITE_SUPABASE_URL'] ?? process.env['SUPABASE_URL'];
-          const anonKey = process.env['VITE_SUPABASE_ANON_KEY'] ?? process.env['SUPABASE_ANON_KEY'];
+          const supabaseUrl = process.env['NEXT_PUBLIC_SUPABASE_URL'] ?? process.env['VITE_SUPABASE_URL'] ?? process.env['SUPABASE_URL'];
+          const anonKey = process.env['NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY'] ?? process.env['VITE_SUPABASE_PUBLISHABLE_KEY'] ?? process.env['NEXT_PUBLIC_SUPABASE_ANON_KEY'] ?? process.env['VITE_SUPABASE_ANON_KEY'] ?? process.env['SUPABASE_ANON_KEY'];
           const splashPayApiKey = process.env['SPLASHPAY_API_KEY'];
           const splashPayApiSecret = process.env['SPLASHPAY_API_SECRET'];
           const serviceKey = process.env['SUPABASE_SERVICE_ROLE_KEY'];
@@ -180,16 +180,30 @@ export const Route = createFileRoute('/payment')({
 });
 
 async function paymentRequest(body: Record<string, unknown>) {
-  if (!supabase) throw new Error('Supabase haijawekwa.');
-  const { data: sessionData } = await supabase.auth.getSession();
-  const token = sessionData.session?.access_token;
-  if (!token) throw new Error('Ingia kwanza.');
-  const response = await fetch('/payment', {
+  const client = supabase;
+  if (!client) throw new Error('Supabase haijawekwa.');
+
+  const getAccessToken = async (refresh = false) => {
+    const { data, error } = refresh
+      ? await client.auth.refreshSession()
+      : await client.auth.getSession();
+    if (error) throw error;
+    const token = data.session?.access_token;
+    if (!token) throw new Error('Session imeisha. Ingia tena kisha ujaribu kulipa.');
+    return token;
+  };
+  const send = (token: string) => fetch('/payment', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify(body),
   });
-  const data = await response.json().catch(() => ({}));
+
+  let response = await send(await getAccessToken());
+  let data = await response.json().catch(() => ({}));
+  if (response.status === 401) {
+    response = await send(await getAccessToken(true));
+    data = await response.json().catch(() => ({}));
+  }
   if (!response.ok) {
     const error = new Error(data?.error || 'Imeshindikana.') as Error & { code?: string };
     error.code = data?.code;
