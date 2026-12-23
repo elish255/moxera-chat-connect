@@ -1,8 +1,11 @@
 import { createClient } from "@supabase/supabase-js";
 
-const url = import.meta.env["VITE_SUPABASE_URL"] as string | undefined;
+const url = (import.meta.env["NEXT_PUBLIC_SUPABASE_URL"] ||
+  import.meta.env["VITE_SUPABASE_URL"]) as string | undefined;
 const apiKey =
+  import.meta.env["NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"] ||
   import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ||
+  import.meta.env["NEXT_PUBLIC_SUPABASE_ANON_KEY"] ||
   import.meta.env["VITE_SUPABASE_ANON_KEY"];
 const anonKey = apiKey as string | undefined;
 
@@ -20,7 +23,7 @@ export const supabase =
 export function requireSupabase() {
   if (!supabase)
     throw new Error(
-      "Supabase haijawekwa. Weka VITE_SUPABASE_URL na VITE_SUPABASE_ANON_KEY.",
+      "Supabase haijawekwa. Weka NEXT_PUBLIC_SUPABASE_URL na NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, au VITE_ equivalents.",
     );
   return supabase;
 }
