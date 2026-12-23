@@ -29,9 +29,9 @@ export async function loginMoxeraUser(identifier: string, password: string) {
     // Username lookup must happen before authentication, so it cannot query
     // moxera_users directly under the table's owner-only RLS policy.
     // The narrowly-scoped RPC performs the lookup server-side.
-    const { data, error } = await db.rpc("moxera_login_email_by_username", {
-      p_username: email,
-    });
+    const { data, error } = await db
+      .rpc("moxera_login_email_by_username", { p_username: email })
+      .abortSignal(AbortSignal.timeout(8_000));
     if (error) throw error;
     if (typeof data !== "string" || !data) throw new Error("Username au password si sahihi.");
     email = data;
@@ -45,10 +45,17 @@ export async function getCurrentMoxeraUser(): Promise<MoxeraUser | null> {
   if (!supabase) return null;
   const { data: session } = await supabase.auth.getSession();
   if (!session.session?.user) return null;
-  const { data, error } = await supabase.from("moxera_users").select("*").eq("id", session.session.user.id).maybeSingle();
+  const { data, error } = await supabase
+    .from("moxera_users")
+    .select("*")
+    .eq("id", session.session.user.id)
+    .abortSignal(AbortSignal.timeout(8_000))
+    .maybeSingle();
   if (error) throw error;
   if (!data) return null;
-  const { data: referralCount, error: referralCountError } = await supabase.rpc("moxera_get_referral_count");
+  const { data: referralCount, error: referralCountError } = await supabase
+    .rpc("moxera_get_referral_count")
+    .abortSignal(AbortSignal.timeout(4_000));
   return {
     id: data.id, fullName: data.full_name, username: data.username, phone: data.phone,
     email: data.email, country: data.country, status: data.status, paymentStatus: data.payment_status,
