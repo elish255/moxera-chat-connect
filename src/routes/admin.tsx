@@ -1,6 +1,8 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import type { Session } from "@supabase/supabase-js";
+import { getAdminSession, subscribeAuth } from "@/lib/auth";
 import { requireSupabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,12 +19,159 @@ type AdminNotification = { id:string; user_id:string|null; title:string; message
 const dateText=(v?:string|null)=>v?new Date(v).toLocaleString():"—";
 function Admin(){
  const [deletingUsers,setDeletingUsers]=useState(false);
- const nav=useNavigate(); const [session,setSession]=useState<any>(null); const [profiles,setUsers]=useState<User[]>([]); const [authBannedIds,setAuthBannedIds]=useState<Set<string>>(new Set()); const users=useMemo(()=>profiles.map(u=>authBannedIds.has(u.id)&&u.status!=="banned"?{...u,status:"banned"}:u),[profiles,authBannedIds]); const [selectedUserIds,setSelectedUserIds]=useState<Set<string>>(new Set()); const [withdrawals,setWithdrawals]=useState<Withdrawal[]>([]); const [adminNotifications,setAdminNotifications]=useState<AdminNotification[]>([]); const [totalUnreadNotifications,setTotalUnreadNotifications]=useState(0); const [showReadNotifications,setShowReadNotifications]=useState(false); const [email,setEmail]=useState(""); const [password,setPassword]=useState(""); const [busy,setBusy]=useState(false); const [title,setTitle]=useState("Moxera"); const [message,setMessage]=useState(""); const [search,setSearch]=useState(""); const [tab,setTab]=useState("Users"); const [smsGroup,setSmsGroup]=useState("Not Active"); const [smsMessage,setSmsMessage]=useState("Habari [username], wezesha akaunti yako ya MOXERA AGENCIES leo kwa mtaji wa 15,000 tu. Gusa link kuingia https://www.moxeras.site/login"); const [smsBusy,setSmsBusy]=useState(false);
+ const nav=useNavigate(); const [session,setSession]=useState<Session|null>(null); const [profiles,setUsers]=useState<User[]>([]); const [authBannedIds,setAuthBannedIds]=useState<Set<string>>(new Set()); const users=useMemo(()=>profiles.map(u=>authBannedIds.has(u.id)&&u.status!=="banned"?{...u,status:"banned"}:u),[profiles,authBannedIds]); const [selectedUserIds,setSelectedUserIds]=useState<Set<string>>(new Set()); const [withdrawals,setWithdrawals]=useState<Withdrawal[]>([]); const [adminNotifications,setAdminNotifications]=useState<AdminNotification[]>([]); const [totalUnreadNotifications,setTotalUnreadNotifications]=useState(0); const [showReadNotifications,setShowReadNotifications]=useState(false); const [email,setEmail]=useState(""); const [password,setPassword]=useState(""); const [busy,setBusy]=useState(false); const [title,setTitle]=useState("Moxera"); const [message,setMessage]=useState(""); const [search,setSearch]=useState(""); const [tab,setTab]=useState("Users"); const [smsGroup,setSmsGroup]=useState("Not Active"); const [smsMessage,setSmsMessage]=useState("Habari [username], wezesha akaunti yako ya MOXERA AGENCIES leo kwa mtaji wa 15,000 tu. Gusa link kuingia https://www.moxeras.site/login"); const [smsBusy,setSmsBusy]=useState(false);
  const db=(()=>{try{return requireSupabase()}catch{return null}})();
- async function check(){if(!db)return false;const {data,error:sessionError}=await db.auth.getSession();if(sessionError)throw sessionError;if(!data.session)return false;const {data:admin,error}=await db.from("moxera_admins").select("user_id").eq("user_id",data.session.user.id).abortSignal(AbortSignal.timeout(8_000)).maybeSingle();if(error)throw new Error("Imeshindikana kuthibitisha ruhusa za admin. Jaribu tena.");if(!admin){await db.auth.signOut();return false;}setSession(data.session);return true;}
- async function login(e:React.FormEvent){e.preventDefault();setBusy(true);try{if(!db)throw new Error("Supabase haijawekwa.");const {error}=await db.auth.signInWithPassword({email,password});if(error)throw error;if(!(await check()))toast.error("Akaunti hii haina ruhusa za admin.");}catch(error:unknown){toast.error(error instanceof Error?error.message:"Admin login imeshindikana.");}finally{setBusy(false)}}
- async function load(){if(!db)return;const {data:authBans}=await db.rpc("moxera_admin_auth_banned_ids");setAuthBannedIds(new Set((authBans??[]) as string[]));const [{data,error},{data:wd,error:we},{data:nd,error:ne},{count:unreadCount,error:unreadError}]=await Promise.all([db.from("moxera_users").select("*").order("created_at",{ascending:false}),db.from("moxera_withdrawals").select("*,moxera_users(username,phone)").order("created_at",{ascending:false}),db.from("moxera_notifications").select("id,user_id,title,message,is_broadcast,read_at,created_at").order("created_at",{ascending:false}).limit(50),db.from("moxera_notifications").select("id",{count:"exact",head:true}).is("read_at",null)]);if(error)toast.error(error.message);else setUsers((data||[]) as User[]);if(we)toast.error(we.message);else setWithdrawals((wd||[]) as Withdrawal[]);if(ne)toast.error(ne.message);else setAdminNotifications((nd||[]) as AdminNotification[]);if(unreadError)toast.warning(unreadError.message);else setTotalUnreadNotifications(unreadCount||0)}
- useEffect(()=>{void check().catch((error:unknown)=>toast.error(error instanceof Error?error.message:"Imeshindikana kuthibitisha session ya admin."))},[]);useEffect(()=>{if(session)void load()},[session]);
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [sessionError, setSessionError] = useState("");
+  const [sessionAttempt, setSessionAttempt] = useState(0);
+  const [loadingData, setLoadingData] = useState(false);
+  const [dataError, setDataError] = useState(false);
+  const loadRevision = useRef(0);
+  async function login(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setSessionError("");
+    try {
+      if (!db) throw new Error("Supabase haijawekwa.");
+      const { error } = await db.auth.signInWithPassword({
+        email: email.trim().toLowerCase(),
+        password,
+      });
+      if (error) throw error;
+    } catch (error: unknown) {
+      toast.error(
+        error instanceof Error ? error.message : "Admin login imeshindikana.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  const load = useCallback(async () => {
+    if (!db) return;
+    const revision = ++loadRevision.current;
+    setLoadingData(true);
+    setDataError(false);
+    try {
+      const [
+        bans,
+        userResult,
+        withdrawalResult,
+        notificationResult,
+        unreadResult,
+      ] = await Promise.all([
+        db
+          .rpc("moxera_admin_auth_banned_ids")
+          .abortSignal(AbortSignal.timeout(8_000)),
+        db
+          .from("moxera_users")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .abortSignal(AbortSignal.timeout(8_000)),
+        db
+          .from("moxera_withdrawals")
+          .select("*,moxera_users(username,phone)")
+          .order("created_at", { ascending: false })
+          .abortSignal(AbortSignal.timeout(8_000)),
+        db
+          .from("moxera_notifications")
+          .select("id,user_id,title,message,is_broadcast,read_at,created_at")
+          .order("created_at", { ascending: false })
+          .limit(50)
+          .abortSignal(AbortSignal.timeout(8_000)),
+        db
+          .from("moxera_notifications")
+          .select("id", { count: "exact", head: true })
+          .is("read_at", null)
+          .abortSignal(AbortSignal.timeout(8_000)),
+      ]);
+      if (revision !== loadRevision.current) return;
+      setAuthBannedIds(new Set((bans.data ?? []) as string[]));
+      setUsers((userResult.data || []) as User[]);
+      setWithdrawals((withdrawalResult.data || []) as Withdrawal[]);
+      setAdminNotifications(
+        (notificationResult.data || []) as AdminNotification[],
+      );
+      setTotalUnreadNotifications(unreadResult.count || 0);
+      const errors = [
+        bans.error,
+        userResult.error,
+        withdrawalResult.error,
+        notificationResult.error,
+        unreadResult.error,
+      ].filter(Boolean);
+      setDataError(errors.length > 0);
+      if (errors.length)
+        toast.error(
+          "Baadhi ya taarifa za admin hazijapakiwa. Jaribu kupakia upya; hakiki ruhusa na migrations za database ikiwa tatizo linaendelea.",
+        );
+    } catch {
+      if (revision === loadRevision.current) {
+        setDataError(true);
+        toast.error("Kupakia taarifa za admin kumeshindikana. Jaribu tena.");
+      }
+    } finally {
+      if (revision === loadRevision.current) setLoadingData(false);
+    }
+  }, [db]);
+  useEffect(() => {
+    if (!db) {
+      setCheckingSession(false);
+      setSessionError("Supabase haijawekwa.");
+      return;
+    }
+    let active = true;
+    let revision = 0;
+    setCheckingSession(true);
+    const unsubscribe = subscribeAuth((next) => {
+      const attempt = ++revision;
+      setSession(null);
+      setCheckingSession(true);
+      setSessionError("");
+      void getAdminSession(next)
+        .then((admin) => {
+          if (!active || attempt !== revision) return;
+          setSession(admin);
+          if (next && !admin)
+            setSessionError(
+              "Akaunti hii haina ruhusa za admin. Ingia kwa akaunti ya admin.",
+            );
+        })
+        .catch((error: unknown) => {
+          if (active && attempt === revision)
+            setSessionError(
+              error instanceof Error
+                ? error.message
+                : "Imeshindikana kuthibitisha session ya admin.",
+            );
+        })
+        .finally(() => {
+          if (active && attempt === revision) setCheckingSession(false);
+        });
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [db, sessionAttempt]);
+  useEffect(() => {
+    const pendingLoads = loadRevision;
+    if (session) void load();
+    else {
+      loadRevision.current++;
+      setUsers([]);
+      setAuthBannedIds(new Set());
+      setSelectedUserIds(new Set());
+      setWithdrawals([]);
+      setAdminNotifications([]);
+      setTotalUnreadNotifications(0);
+      setLoadingData(false);
+      setDataError(false);
+    }
+    return () => {
+      pendingLoads.current++;
+    };
+  }, [session, load]);
  async function updateUser(
   id: string,
   patch: Record<string, any>,
@@ -163,8 +312,10 @@ async function markTaxPaid(u:User){if(!db)return;if(!window.confirm("Weka TAX ka
  async function markAllNotificationsRead(){if(!db||!totalUnreadNotifications)return;const readAt=new Date().toISOString();const {error}=await db.from("moxera_notifications").update({read_at:readAt}).is("read_at",null);if(error){toast.error(error.message);return}setAdminNotifications(items=>items.map(item=>item.read_at?item:{...item,read_at:readAt}));setTotalUnreadNotifications(0);toast.success("Notifications zote zisizosomwa zimewekwa kuwa zimesomwa.")}
  const visibleAdminNotifications=showReadNotifications?adminNotifications:adminNotifications.filter(item=>!item.read_at);
  const filtered=useMemo(()=>users.filter(u=>{const q=search.trim().toLowerCase();const matches=!q||u.username?.toLowerCase().includes(q)||u.phone?.toLowerCase().includes(q);if(!matches)return false;switch(tab){case"Active":return u.status==="active";case"Not Active":return u.status!=="active"&&u.status!=="banned";case"Premium":return u.membership_level==="premium";case"VIP":return u.membership_level==="vip";case"Push Zilizozuiwa":return Boolean(u.activation_blocked_at);case"Banned":return u.status==="banned";default:return true}}),[users,search,tab]);
- if(!session)return <main className="flex min-h-screen items-center justify-center bg-background px-4"><form onSubmit={login} className="w-full max-w-md rounded-3xl bg-card p-6 shadow-xl"><h1 className="text-2xl font-extrabold">Moxera Admin</h1><p className="mt-1 text-sm text-muted-foreground">Ingia kwa taarifa za admin.</p><div className="mt-6 space-y-3"><Input type="email" placeholder="Admin email" required value={email} onChange={e=>setEmail(e.target.value)}/><Input type="password" placeholder="Password" required value={password} onChange={e=>setPassword(e.target.value)}/><Button disabled={busy} className="w-full">{busy?"Inaingia…":"Login"}</Button></div></form></main>;
- return <main className="min-h-screen bg-background p-3 sm:p-5"><div className="mx-auto max-w-7xl"><header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-extrabold">Moxera Admin Panel</h1><p className="text-sm text-muted-foreground">Users, memberships, balance, notifications na withdrawals</p></div><Button variant="outline" onClick={async()=>{await db?.auth.signOut();nav({to:"/"})}}>Toka</Button></header>
+ if(checkingSession)return <main className="flex min-h-screen items-center justify-center" role="status">Inathibitisha ruhusa za admin…</main>;
+ if(!session)return <main className="flex min-h-screen items-center justify-center bg-background px-4"><form onSubmit={login} className="w-full max-w-md rounded-3xl bg-card p-6 shadow-xl"><h1 className="text-2xl font-extrabold">Moxera Admin</h1><p className="mt-1 text-sm text-muted-foreground">Ingia kwa taarifa za admin.</p><div className="mt-6 space-y-3">{sessionError&&<div role="alert" className="text-sm text-destructive"><p>{sessionError}</p><Button type="button" variant="outline" onClick={()=>setSessionAttempt(value=>value+1)}>Thibitisha tena</Button></div>}<Input type="email" placeholder="Admin email" required value={email} onChange={e=>setEmail(e.target.value)}/><Input type="password" placeholder="Password" required value={password} onChange={e=>setPassword(e.target.value)}/><Button disabled={busy} className="w-full">{busy?"Inaingia…":"Login"}</Button></div></form></main>;
+ return <main className="min-h-screen bg-background p-3 sm:p-5"><div className="mx-auto max-w-7xl"><header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-extrabold">Moxera Admin Panel</h1><p className="text-sm text-muted-foreground">Users, memberships, balance, notifications na withdrawals</p></div><Button variant="outline" onClick={async()=>{const result=await db?.auth.signOut();if(result?.error){toast.error("Kutoka kumeshindikana. Jaribu tena.");return;}setSession(null);nav({to:"/"});}}>Toka</Button></header>
+ <div className="mt-4 flex items-center gap-3"><Button variant="outline" disabled={loadingData} onClick={()=>void load()}>Pakia taarifa upya</Button>{loadingData&&<p role="status">Inapakia taarifa za admin…</p>}{dataError&&<p role="alert" className="text-sm text-destructive">Baadhi ya taarifa hazipatikani. Hii si orodha kamili; pakia upya kabla ya kufanya mabadiliko.</p>}</div>
  <CustomerSupportInbox adminId={session.user.id}/>
  <AdminPlanPriceSetting adminId={session.user.id} plan="activation"/>
  <AdminPlanPriceSetting adminId={session.user.id} plan="vip"/>
