@@ -127,7 +127,7 @@ function useMessageComposer(
   userId: string,
   username: string,
   role: "user" | "admin",
-  onSent?: () => void,
+  onSent?: (message: SupportMessage) => void,
 ) {
   const [body, setBody] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -237,20 +237,32 @@ function useMessageComposer(
         await supabase.auth.getUser();
       if (authError || !authData.user)
         throw new Error("Ingia tena kabla ya kutuma ujumbe.");
-      const { error } = await supabase.from("moxera_support_messages").insert({
-        user_id: userId,
-        username,
-        sender_id: authData.user.id,
-        sender_role: role,
-        body: body.trim(),
-        attachment_path: uploadedPath,
-        attachment_type: file?.type ?? null,
-        attachment_name: file?.name ?? null,
-      });
+      const { data: sentMessage, error } = await supabase
+        .from("moxera_support_messages")
+        .insert({
+          user_id: userId,
+          username,
+          sender_id: authData.user.id,
+          sender_role: role,
+          body: body.trim(),
+          attachment_path: uploadedPath,
+          attachment_type: file?.type ?? null,
+          attachment_name: file?.name ?? null,
+        })
+        .select(
+          "id,user_id,username,sender_id,sender_role,body,attachment_path,attachment_type,attachment_name,created_at,read_at",
+        )
+        .single();
       if (error) throw error;
+      if (!sentMessage) throw new Error("Ujumbe haukupokelewa na server.");
       setBody("");
       setFile(null);
-      onSent?.();
+      onSent?.(sentMessage as SupportMessage);
+      toast.success(
+        role === "admin"
+          ? "Jibu limetumwa kwa mteja."
+          : "Ujumbe umetumwa kwa Customer Service.",
+      );
     } catch (error) {
       if (uploadedPath)
         await supabase.storage.from(BUCKET).remove([uploadedPath]);
@@ -653,6 +665,8 @@ export function CustomerSupportInbox({ adminId }: { adminId: string }) {
   const messagesQuery = useQuery({
     queryKey: ["support-admin-messages"],
     enabled: Boolean(supabase && adminId),
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
       const { data, error } = await supabase!
         .from("moxera_support_messages")
@@ -662,18 +676,7 @@ export function CustomerSupportInbox({ adminId }: { adminId: string }) {
         .order("created_at", { ascending: false })
         .limit(500);
       if (error) throw error;
-      const messages = await Promise.all(
-        (data ?? []).map(async (message) => {
-          if (!message.attachment_path) return message as SupportMessage;
-          const { data: signed } = await supabase!.storage
-            .from(BUCKET)
-            .createSignedUrl(message.attachment_path, 3600);
-          return {
-            ...message,
-            attachment_url: signed?.signedUrl ?? null,
-          } as SupportMessage;
-        }),
-      );
+      const messages = (data ?? []) as SupportMessage[];
       const userIds = [...new Set(messages.map((message) => message.user_id))];
       if (!userIds.length) return messages.reverse();
       const { data: users, error: usersError } = await supabase!
@@ -697,20 +700,30 @@ export function CustomerSupportInbox({ adminId }: { adminId: string }) {
     [messagesQuery.data],
   );
   const conversations = useMemo(() => {
-    const latestByUser = new Map<string, SupportMessage>();
-    for (const message of allMessages)
-      latestByUser.set(message.user_id, message);
-    return [...latestByUser.entries()]
-      .map(([userId, latest]) => ({
+    const byUser = new Map<
+      string,
+      { latest: SupportMessage; unread: number }
+    >();
+    for (const message of allMessages) {
+      const conversation = byUser.get(message.user_id);
+      if (!conversation) {
+        byUser.set(message.user_id, {
+          latest: message,
+          unread: message.sender_role === "user" && !message.read_at ? 1 : 0,
+        });
+        continue;
+      }
+      if (message.created_at > conversation.latest.created_at)
+        conversation.latest = message;
+      if (message.sender_role === "user" && !message.read_at)
+        conversation.unread += 1;
+    }
+    return [...byUser.entries()]
+      .map(([userId, conversation]) => ({
         userId,
-        username: latest.username,
-        latest,
-        unread: allMessages.filter(
-          (message) =>
-            message.user_id === userId &&
-            message.sender_role === "user" &&
-            !message.read_at,
-        ).length,
+        username: conversation.latest.username,
+        latest: conversation.latest,
+        unread: conversation.unread,
       }))
       .sort((a, b) => b.latest.created_at.localeCompare(a.latest.created_at));
   }, [allMessages]);
@@ -726,14 +739,53 @@ export function CustomerSupportInbox({ adminId }: { adminId: string }) {
     () => allMessages.filter((message) => message.user_id === selectedUserId),
     [allMessages, selectedUserId],
   );
+  const attachmentMessages = useMemo(
+    () => activeMessages.filter((message) => message.attachment_path),
+    [activeMessages],
+  );
+  const attachmentUrlsQuery = useQuery({
+    queryKey: [
+      "support-admin-attachments",
+      selectedUserId,
+      attachmentMessages.map((message) => message.id),
+    ],
+    enabled: Boolean(supabase && selectedUserId && attachmentMessages.length),
+    staleTime: 55 * 60 * 1000,
+    queryFn: async () => {
+      const signedUrls = await Promise.all(
+        attachmentMessages.map(async (message) => {
+          const { data } = await supabase!.storage
+            .from(BUCKET)
+            .createSignedUrl(message.attachment_path!, 3600);
+          return [message.id, data?.signedUrl ?? null] as const;
+        }),
+      );
+      return Object.fromEntries(signedUrls);
+    },
+  });
+  const selectedMessages = useMemo(
+    () =>
+      activeMessages.map((message) => ({
+        ...message,
+        attachment_url: attachmentUrlsQuery.data?.[message.id] ?? null,
+      })),
+    [activeMessages, attachmentUrlsQuery.data],
+  );
   const composer = useMessageComposer(
     selected?.userId ?? "",
     selected?.username ?? "Customer",
     "admin",
-    () => {
-      void queryClient.invalidateQueries({
-        queryKey: ["support-admin-messages"],
-      });
+    (sentMessage) => {
+      queryClient.setQueryData<SupportMessage[]>(
+        ["support-admin-messages"],
+        (current = []) => {
+          if (current.some((message) => message.id === sentMessage.id))
+            return current;
+          return [...current, sentMessage]
+            .sort((a, b) => a.created_at.localeCompare(b.created_at))
+            .slice(-500);
+        },
+      );
     },
   );
 
@@ -758,18 +810,16 @@ export function CustomerSupportInbox({ adminId }: { adminId: string }) {
         .in("id", unreadIds);
       if (error) throw error;
 
+      const unreadIdSet = new Set(unreadIds);
       queryClient.setQueryData<SupportMessage[]>(
         ["support-admin-messages"],
         (current) =>
           current?.map((message) =>
-            unreadIds.includes(message.id)
+            unreadIdSet.has(message.id)
               ? { ...message, read_at: readAt }
               : message,
           ),
       );
-      await queryClient.invalidateQueries({
-        queryKey: ["support-admin-messages"],
-      });
       toast.success(
         userId
           ? "Ujumbe umewekwa kuwa umesomwa."
@@ -876,19 +926,37 @@ export function CustomerSupportInbox({ adminId }: { adminId: string }) {
       .channel(`support-admin-inbox-${adminId}-${Date.now()}`)
       .on(
         "postgres_changes",
-        { event: "INSERT", schema: "public", table: "moxera_support_messages" },
+        { event: "*", schema: "public", table: "moxera_support_messages" },
         (payload) => {
-          const inserted = payload.new as SupportMessage;
-          void queryClient.invalidateQueries({
-            queryKey: ["support-admin-messages"],
-          });
-          if (inserted.sender_role !== "user") return;
+          const changed = payload.new as SupportMessage;
+          queryClient.setQueryData<SupportMessage[]>(
+            ["support-admin-messages"],
+            (current) => {
+              if (!current) return current;
+              if (payload.eventType === "UPDATE")
+                return current.map((message) =>
+                  message.id === changed.id
+                    ? { ...message, ...changed }
+                    : message,
+                );
+              if (
+                payload.eventType !== "INSERT" ||
+                current.some((message) => message.id === changed.id)
+              )
+                return current;
+              return [...current, changed]
+                .sort((a, b) => a.created_at.localeCompare(b.created_at))
+                .slice(-500);
+            },
+          );
+          if (payload.eventType !== "INSERT" || changed.sender_role !== "user")
+            return;
           toast.info("Ujumbe mpya kutoka kwa mteja");
           if (!soundOnRef.current) return;
           alertHandlers.current.playIncomingChime();
           void alertHandlers.current.showSystemNotification(
-            `Ujumbe mpya kutoka @${inserted.username ?? "mteja"}`,
-            inserted.body || "Ametuma kiambatisho cha sauti/picha.",
+            `Ujumbe mpya kutoka @${changed.username ?? "mteja"}`,
+            changed.body || "Ametuma kiambatisho cha sauti/picha.",
           );
         },
       )
@@ -904,13 +972,27 @@ export function CustomerSupportInbox({ adminId }: { adminId: string }) {
       .filter((message) => message.sender_role === "user" && !message.read_at)
       .map((message) => message.id);
     if (!unreadIds.length) return;
+    const readAt = new Date().toISOString();
     void supabase
       .from("moxera_support_messages")
-      .update({ read_at: new Date().toISOString() })
-      .in("id", unreadIds);
-    void queryClient.invalidateQueries({
-      queryKey: ["support-admin-messages"],
-    });
+      .update({ read_at: readAt })
+      .in("id", unreadIds)
+      .then(({ error }) => {
+        if (error) {
+          toast.error("Imeshindikana kuweka ujumbe kuwa umesomwa.");
+          return;
+        }
+        const unreadIdSet = new Set(unreadIds);
+        queryClient.setQueryData<SupportMessage[]>(
+          ["support-admin-messages"],
+          (current) =>
+            current?.map((message) =>
+              unreadIdSet.has(message.id)
+                ? { ...message, read_at: readAt }
+                : message,
+            ),
+        );
+      });
   }, [activeMessages, queryClient, selectedUserId]);
 
   async function enableNotifications() {
@@ -975,7 +1057,11 @@ export function CustomerSupportInbox({ adminId }: { adminId: string }) {
           className="max-h-48 overflow-y-auto border-b bg-muted/30 md:max-h-[560px] md:border-b-0 md:border-r"
           aria-label="Mazungumzo ya wateja"
         >
-          {conversations.length ? (
+          {messagesQuery.isLoading ? (
+            <p className="p-4 text-sm text-muted-foreground">
+              Inapakia mazungumzo…
+            </p>
+          ) : conversations.length ? (
             conversations.map((conversation) => (
               <div key={conversation.userId} className="border-b">
                 <button
@@ -1043,7 +1129,7 @@ export function CustomerSupportInbox({ adminId }: { adminId: string }) {
                 </div>
               </div>
               <MessageList
-                messages={activeMessages}
+                messages={selectedMessages}
                 currentUserId={adminId}
                 currentLabel="Customer Service"
               />
